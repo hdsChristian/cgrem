@@ -1,0 +1,66 @@
+# CGRem servers. No passwords here: each one lives in Windows Credential Manager
+# under "CGRem/<key>" (set it with: uv run cgrem-set-password <key>).
+#
+# key                       the short name Claude uses for the server (prod, dwh, sandbox, sandbox_dwh)
+# host, port                where to connect
+# login                     your read-only SQL login
+# default_database          used when a tool call doesn't name a database
+# encrypt                   always true
+# trust_server_certificate  true skips checking the server's certificate (the
+#                           servers use self-signed ones; the VPN is what protects it)
+# linked_servers            the linked servers on that server which a query may READ
+#                           through, by the name the server knows them by
+#                           (sys.servers.name). Anything not listed is refused.
+#
+# Through a linked server a query doesn't arrive as your read-only login. It
+# arrives as the account the link is mapped to (Reports-Reader, Archive-Reader,
+# and Christian.Garcia for [172.31.1.247] on the sandbox). README.md has the table.
+
+# Linked-server names that lead to live Arctech PROD, on whichever server they
+# are defined. A query that reads through one gets the PROD scan rule (TOP or
+# WHERE) and the PROD confirmation, even when it is sent to the sandbox or the DWH.
+prod_linked_servers = ["PROD", "172.31.1.12"]
+
+# Never reachable, even if one is added to a linked_servers list by mistake.
+# 172.31.1.87 is the old PROD server, decommissioned.
+never_linked_servers = ["172.31.1.87"]
+
+[servers.prod]
+label = "Arctech PROD (HDS-SQL-2022)"
+host = "172.31.1.12"
+port = 1433
+login = "Christian.Garcia-Read"
+default_database = "HDSRouting-V2"
+encrypt = true
+trust_server_certificate = true
+linked_servers = ["172.31.1.100"]                 # the DWH. [172.31.1.87] also exists there: never.
+
+[servers.dwh]
+label = "Data warehouse (HDS-SQL-DWH)"
+host = "172.31.1.100"
+port = 1433
+login = "Christian.Garcia-Read"
+default_database = "HDSDWH"
+encrypt = true
+trust_server_certificate = true
+linked_servers = ["PROD"]                         # live PROD, default catalog HDSRouting-V2
+
+[servers.sandbox]
+label = "Arctech sandbox (MASK-SQL-2022)"
+host = "172.31.1.152"
+port = 1433
+login = "Christian.Garcia-Read"
+default_database = "HDSRouting-SandBox"
+encrypt = true
+trust_server_certificate = true
+linked_servers = ["172.31.1.12", "172.31.1.247"]  # live PROD (!) and the sandbox DWH
+
+[servers.sandbox_dwh]
+label = "Sandbox data warehouse (MASK-SQL-DWH)"
+host = "172.31.1.247"
+port = 1433
+login = "Christian.Garcia-Read"
+default_database = "HDSDWH-Sandbox"
+encrypt = true
+trust_server_certificate = true
+linked_servers = ["172.31.1.152"]                 # the Arctech sandbox
