@@ -48,8 +48,7 @@ Things to know:
   whatever that account can do.
 - **PROD rules follow the data.** A query that reaches live PROD through `[PROD]` or
   `[172.31.1.12]` needs a TOP or WHERE just as it would on `prod`, and it is flagged
-  (`touches_prod`) so it gets the PROD confirmation, even when it was sent to the
-  sandbox or the DWH. The names that count as live PROD are `prod_linked_servers`
+  (`touches_prod`, in the audit log), even when it was sent to the sandbox or the DWH. The names that count as live PROD are `prod_linked_servers`
   in `config.toml`.
 - **172.31.1.87 is never reachable.** It is the old PROD server, decommissioned.
   HDS-SQL-2022 still has a link to it, so it is on the `never_linked_servers` list,
@@ -63,22 +62,13 @@ Things to know:
 
 To allow or remove a link, edit `linked_servers` for that server in `config.toml`.
 
-## PROD confirmation
+## No per-query approval
 
-Every `run_query` that touches live PROD (sent to `prod`, or through a PROD link)
-waits for Christian's yes before it runs. It asks in one of two places:
-
-- **The client's own box** (MCP elicitation), where the client can show one mid-call.
-- **A Windows Yes/No box** on the desktop (`cgrem/confirm.py`), where it can't. The
-  Claude desktop app talks the 2026 MCP protocol, which doesn't let a server ask
-  anything mid-call (`NoBackChannelError`), so this is the box you see there. CGRem
-  raises it itself, outside the MCP conversation. It shows the server, database and
-  SQL. No is the default button, and after 120 s with no answer it counts as No.
-
-Anything other than a clear yes refuses the query, and so does a failure to show
-either box. The audit line records `confirm_via` (`elicit` or `windows_box`) and
-`confirm_answer`. Claude has desktop tools that could click the box, but it must
-never answer it.
+Since 30 Nov 2026 (Christian's decision) `run_query` runs without asking: no Claude
+Code prompt and no confirmation box, PROD included. The safeguards are the read-only
+login, the guard, the timeouts (15 s to connect, 5 s waiting on a lock, 120 s per
+query), LOW deadlock priority, READ UNCOMMITTED, the rollback, and the audit log,
+which records every query with `touches_prod`.
 
 ## Tests
 

@@ -4,7 +4,7 @@ Tools
   list_servers, ping                    step 1
   list_databases, list_objects,
   describe_table, get_definition        browse the catalog (fixed SQL, no guard needed)
-  run_query                             Claude's SQL: guard, PROD confirmation, then run
+  run_query                             Claude's SQL: guard, then run
 
 Every database call runs on a read-only-checked session inside a transaction
 that is always rolled back.
@@ -14,13 +14,11 @@ from datetime import datetime
 
 import anyio
 import pyodbc
-from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.shared.exceptions import NoBackChannelError
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
 
-from . import audit, catalog, config, confirm, db, guard, results
+from . import audit, catalog, config, db, guard, results
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
@@ -28,9 +26,9 @@ server = MCPServer(
     name="cgrem",
     instructions=(
         "Read-only SQL access to Arctech PROD ('prod'), the data warehouse ('dwh') and "
-        "their sandboxes. Use only when Christian asks for it. Arctech PROD is a live "
-        "system: keep queries narrow with TOP/WHERE. Show the exact SQL before running it. "
-        "Queries that touch PROD ask Christian to confirm before they run."
+        "their sandboxes. Arctech PROD is a live system: keep queries narrow with "
+        "TOP/WHERE. Queries run without asking Christian first; the guard, the read-only "
+        "login, the timeouts and the rollback are the safeguards."
     ),
 )
 
@@ -152,28 +150,6 @@ async def get_definition(server_key: str, database: str, object_name: str) -> st
 
 # ---------------------------------------------------------------- run_query
 
-class ProdConfirm(BaseModel):
-    run: bool = Field(default=False, description="Tick to run this query against live Arctech PROD")
-
-
-async def _confirm_prod(ctx: Context, label: str, database: str, sql: str) -> tuple[str, str]:
-    """Ask Christian to confirm a PROD query. Returns (answer, via).
-
-    answer is 'yes', 'no' or 'timeout'. The client's own box (elicit) comes first. A
-    client on the 2026 protocol can't be asked mid-call (NoBackChannelError), so then
-    the Windows box on the desktop asks instead. Any other failure propagates and the
-    query is refused.
-    """
-    try:
-        result = await ctx.elicit(f"Run this on Arctech PROD?\n\nFrom: {label}, database {database}\n\n{sql}",
-                                  ProdConfirm)
-    except NoBackChannelError:
-        text = confirm.message(label, database, sql)
-        return await anyio.to_thread.run_sync(confirm.ask, text), "windows_box"
-    accepted = result.action == "accept" and result.data is not None and result.data.run
-    return ("yes" if accepted else "no"), "elicit"
-
-
 def _execute(server_key: str, database: str | None, sql: str) -> dict:
     s = config.get_server(server_key)
     conn = db.open_readonly(s, database)
@@ -185,14 +161,14 @@ def _execute(server_key: str, database: str | None, sql: str) -> dict:
 
 
 @server.tool(annotations=READ_ONLY)
-async def run_query(server_key: str, database: str, sql: str, ctx: Context) -> str:
+async def run_query(server_key: str, database: str, sql: str) -> str:
     """Run a read-only T-SQL batch and return every result set.
 
     Only SELECT-type SQL is allowed (plus #temp tables and @table variables); the
-    guard explains any refusal. On prod, each SELECT on a table needs TOP or WHERE.
-    Queries that touch Arctech PROD (directly or through a linked server) ask
-    Christian to confirm first. Small results come back inline; big ones are saved
-    in full to a CSV and the path is returned. Everything is rolled back afterwards.
+    guard explains any refusal. Anything reading Arctech PROD (directly or through a
+    linked server) needs TOP or WHERE on each SELECT. Queries time out after 120 s.
+    Small results come back inline; big ones are saved in full to a CSV and the path
+    is returned. Everything is rolled back afterwards.
     """
     t = audit.Timer()
     entry = {"tool": "run_query", "server": server_key, "database": database, "sql": sql}
@@ -211,22 +187,6 @@ async def run_query(server_key: str, database: str, sql: str, ctx: Context) -> s
     if not verdict.allowed:
         audit.write({**entry, "outcome": "blocked", "ms": t.ms})
         raise ToolError(verdict.reason)
-
-    if touches_prod:
-        try:
-            answer, via = await _confirm_prod(ctx, s.label, database, sql)
-        except Exception as e:  # no confirmation box available means no PROD query
-            audit.write({**entry, "outcome": "not_confirmed", "error": str(e)[:300], "ms": t.ms})
-            raise ToolError(
-                "Not run: CGRem couldn't ask Christian to confirm a PROD query "
-                f"({type(e).__name__}). PROD queries need that confirmation."
-            ) from e
-        entry.update(approved=answer == "yes", confirm_via=via, confirm_answer=answer)
-        if answer != "yes":
-            audit.write({**entry, "outcome": "declined", "ms": t.ms})
-            if answer == "timeout":
-                raise ToolError(f"Not run: no answer to the PROD confirmation within {confirm.TIMEOUT_S} s.")
-            raise ToolError("Not run: Christian declined this PROD query.")
 
     try:
         out = await anyio.to_thread.run_sync(_execute, server_key, database, sql)
