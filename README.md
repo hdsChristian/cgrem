@@ -4,6 +4,9 @@ Christian's local, read-only SQL Server MCP server for Claude Code. It connects 
 the SQL login `Christian.Garcia-Read` and checks every batch with a guard
 (`cgrem/guard.py`) before anything is sent.
 
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): diagrams of the components and of one query's path.
+- [docs/HOW_IT_WAS_BUILT.md](docs/HOW_IT_WAS_BUILT.md): the build, step by step, and the decisions along the way.
+
 ## Servers
 
 | Key | Server | Address | Default database |
