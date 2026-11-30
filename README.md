@@ -63,6 +63,23 @@ Things to know:
 
 To allow or remove a link, edit `linked_servers` for that server in `config.toml`.
 
+## PROD confirmation
+
+Every `run_query` that touches live PROD (sent to `prod`, or through a PROD link)
+waits for Christian's yes before it runs. It asks in one of two places:
+
+- **The client's own box** (MCP elicitation), where the client can show one mid-call.
+- **A Windows Yes/No box** on the desktop (`cgrem/confirm.py`), where it can't. The
+  Claude desktop app talks the 2026 MCP protocol, which doesn't let a server ask
+  anything mid-call (`NoBackChannelError`), so this is the box you see there. CGRem
+  raises it itself, outside the MCP conversation. It shows the server, database and
+  SQL. No is the default button, and after 120 s with no answer it counts as No.
+
+Anything other than a clear yes refuses the query, and so does a failure to show
+either box. The audit line records `confirm_via` (`elicit` or `windows_box`) and
+`confirm_answer`. Claude has desktop tools that could click the box, but it must
+never answer it.
+
 ## Tests
 
 ```

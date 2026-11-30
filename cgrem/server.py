@@ -16,10 +16,11 @@ import anyio
 import pyodbc
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.shared.exceptions import NoBackChannelError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import audit, catalog, config, db, guard, results
+from . import audit, catalog, config, confirm, db, guard, results
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
@@ -155,6 +156,24 @@ class ProdConfirm(BaseModel):
     run: bool = Field(default=False, description="Tick to run this query against live Arctech PROD")
 
 
+async def _confirm_prod(ctx: Context, label: str, database: str, sql: str) -> tuple[str, str]:
+    """Ask Christian to confirm a PROD query. Returns (answer, via).
+
+    answer is 'yes', 'no' or 'timeout'. The client's own box (elicit) comes first. A
+    client on the 2026 protocol can't be asked mid-call (NoBackChannelError), so then
+    the Windows box on the desktop asks instead. Any other failure propagates and the
+    query is refused.
+    """
+    try:
+        result = await ctx.elicit(f"Run this on Arctech PROD?\n\nFrom: {label}, database {database}\n\n{sql}",
+                                  ProdConfirm)
+    except NoBackChannelError:
+        text = confirm.message(label, database, sql)
+        return await anyio.to_thread.run_sync(confirm.ask, text), "windows_box"
+    accepted = result.action == "accept" and result.data is not None and result.data.run
+    return ("yes" if accepted else "no"), "elicit"
+
+
 def _execute(server_key: str, database: str | None, sql: str) -> dict:
     s = config.get_server(server_key)
     conn = db.open_readonly(s, database)
@@ -195,20 +214,18 @@ async def run_query(server_key: str, database: str, sql: str, ctx: Context) -> s
 
     if touches_prod:
         try:
-            answer = await ctx.elicit(
-                f"Run this on Arctech PROD?\n\nFrom: {s.label}, database {database}\n\n{sql}",
-                ProdConfirm,
-            )
-            approved = answer.action == "accept" and answer.data.run
+            answer, via = await _confirm_prod(ctx, s.label, database, sql)
         except Exception as e:  # no confirmation box available means no PROD query
             audit.write({**entry, "outcome": "not_confirmed", "error": str(e)[:300], "ms": t.ms})
             raise ToolError(
                 "Not run: CGRem couldn't ask Christian to confirm a PROD query "
                 f"({type(e).__name__}). PROD queries need that confirmation."
             ) from e
-        entry["approved"] = approved
-        if not approved:
+        entry.update(approved=answer == "yes", confirm_via=via, confirm_answer=answer)
+        if answer != "yes":
             audit.write({**entry, "outcome": "declined", "ms": t.ms})
+            if answer == "timeout":
+                raise ToolError(f"Not run: no answer to the PROD confirmation within {confirm.TIMEOUT_S} s.")
             raise ToolError("Not run: Christian declined this PROD query.")
 
     try:
