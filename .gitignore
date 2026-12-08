@@ -6,3 +6,4 @@ out/
 *.csv
 .env
 local.toml
+STATUS.md
