@@ -1,6 +1,6 @@
 # CGRem architecture
 
-CGRem is a small Python program on Christian's laptop. Claude Code starts it when a
+CGRem is a small Python program on each user's own PC (Christian's first). Claude Code starts it when a
 session opens and talks to it over stdin/stdout (the MCP "stdio" transport). It is
 not a service that sits waiting on a port: when the session closes, it stops.
 
@@ -8,7 +8,7 @@ not a service that sits waiting on a port: when the session closes, it stops.
 
 ```mermaid
 flowchart LR
-    subgraph Laptop["Christian's laptop"]
+    subgraph Laptop["The user's PC"]
         CC["Claude Code session"]
         subgraph CGRem["CGRem process (uv run cgrem)"]
             SRV["server.py<br/>7 MCP tools"]
@@ -42,7 +42,7 @@ flowchart LR
     CFG --> KR
     RES --> OUT
     AUD --> OUT
-    DB -->|"login Christian.Garcia-Read"| PROD & DWH & SBX & SDWH
+    DB -->|"the user's own -Read login"| PROD & DWH & SBX & SDWH
     DWH -.->|"[PROD] link"| PROD
     SBX -.->|"[172.31.1.12] link"| PROD
     PROD -.->|"[172.31.1.100] link"| DWH
@@ -61,14 +61,14 @@ default mapping uses (see the README's linked-server table).
 |---|---|
 | `cgrem/server.py` | The MCP server. Declares the tools Claude sees and wires the others together. Expected failures are raised as `ToolError` so Claude gets the real message. |
 | `cgrem/guard.py` | Reads Claude's SQL before anything is sent. Allows SELECT-type statements plus `#temp` / `@table` writes, checks linked-server names against the allowlist, re-checks the SQL inside `OPENQUERY`, and requires TOP or WHERE on anything that reads live PROD. Returns a verdict with the reason. |
-| `cgrem/config.py`, `config.toml` | The four servers (host, default database, login, which links each may use), the names that count as live PROD, and the never-reach list (.87). Passwords come from the keyring, never from a file. |
+| `cgrem/config.py`, `config.toml`, `local.toml` | The four servers (host, default database, which links each may use), the user's login (from their own git-ignored `local.toml`), the names that count as live PROD, and the never-reach list (.87). Passwords come from the keyring, never from a file. |
 | `cgrem/db.py` | Opens the ODBC connection with autocommit off, checks the login has no write rights in that database (refuses if it does), sets READ UNCOMMITTED, a 5 s lock timeout and LOW deadlock priority, and always rolls back and closes at the end. |
 | `cgrem/catalog.py` | The fixed SQL behind the browse tools (databases, objects, columns, indexes, definitions). Fixed and parameterised, so it skips the guard. |
 | `cgrem/results.py` | Runs the batch and collects every result set: up to 200 rows inline, otherwise the full result streams to a CSV with a 20-row preview. |
 | `cgrem/audit.py` | Appends one JSON line per tool call: server, database, SQL, guard verdict, `touches_prod`, outcome, rows, time. |
 | `cgrem/paths.py` | Where the CSVs and the audit log live (`%LOCALAPPDATA%\CGRem`, outside OneDrive and git). |
 | `cgrem/set_password.py` | `uv run cgrem-set-password <key>`: prompts for the password and saves it in Credential Manager. |
-| `sql/Create_Login_ChristianGarciaRead.sql` | Creates the login on each server with server-level read grants only. |
+| `sql/Create_Login_CGRemReader.sql` | Creates one person's login on each server with server-level read grants only. |
 | `sql/Probe_LinkedServers_CGRem.sql` | Read-only probe of each server's linked servers and their mappings. |
 | `tests/` | Offline tests for the guard and config (no server needed). |
 
@@ -101,7 +101,7 @@ sequenceDiagram
     else allowed
         G-->>S: allowed, touches_prod, linked servers
         S->>D: open_readonly()
-        D->>Q: connect as Christian.Garcia-Read
+        D->>Q: connect as the user's -Read login
         D->>Q: permission check (refuse if any write right)
         D->>Q: READ UNCOMMITTED, LOCK_TIMEOUT 5000, DEADLOCK_PRIORITY LOW
         S->>Q: run the batch (120 s timeout)
@@ -116,7 +116,7 @@ sequenceDiagram
 
 ## Layers of safety, outside in
 
-1. **The login.** `Christian.Garcia-Read` only has server-level read grants
+1. **The login.** Each user's `-Read` login only has server-level read grants
    (CONNECT ANY DATABASE, SELECT ALL USER SECURABLES, VIEW ANY DEFINITION,
    VIEW SERVER STATE). The database itself refuses writes.
 2. **The read-only check.** Every connection checks the login's rights first and

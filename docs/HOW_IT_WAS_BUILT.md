@@ -4,6 +4,10 @@ Built 26 to 30 Nov 2026 by Christian with Claude Code (Opus, with the guard and 
 login script handed to the Fable agent). It was done one step at a time, each step
 explained and tested before the next.
 
+## The name
+
+CGRem is Christian's initials plus Remote: CG + Rem.
+
 ## Why
 
 Christian wanted read access to every database on Arctech PROD, the DWH and both
@@ -34,7 +38,7 @@ hosted HDS MCP servers. Tim's shared setup was a guide only; CGRem is its own bu
 
 ## Step 3: the login
 
-- `sql/Create_Login_ChristianGarciaRead.sql` creates `Christian.Garcia-Read` on each
+- `sql/Create_Login_ChristianGarciaRead.sql` (now `Create_Login_CGRemReader.sql`) created `Christian.Garcia-Read` on each
   server with server-level grants only: CONNECT ANY DATABASE, SELECT ALL USER
   SECURABLES, VIEW ANY DEFINITION, and VIEW SERVER STATE (Christian asked for it, for
   DMV probing). The script sets a throwaway password; the real one is typed in SSMS
@@ -86,8 +90,18 @@ hosted HDS MCP servers. Tim's shared setup was a guide only; CGRem is its own bu
 
 | What | Where |
 |---|---|
-| Code, config, docs | `OneDrive\CGRem` (git: GitHub hdsChristian/cgrem, pushed to GitLab too) |
+| Code, config, docs | `OneDrive\CGRem` (git) |
 | Virtualenv | `%LOCALAPPDATA%\CGRem\.venv` |
 | Big results, audit log | `%LOCALAPPDATA%\CGRem\out`, `%LOCALAPPDATA%\CGRem\audit` |
 | Passwords | Windows Credential Manager, `CGRem/<key>` |
 | Findings from queries | the project that owns the subject, e.g. ArctechxClaude |
+
+## Shared with Jeff (9 Dec 2026)
+
+- So others can run their own copy, the login moved out of `config.toml` into a
+  git-ignored `local.toml` (template `local.example.toml`), and CGRem refuses to
+  connect until it is filled in.
+- The login script became a template: `@Login` is set at the top, the script refuses
+  the placeholder and any name not ending in `-Read`, and the CREATE LOGIN and GRANTs
+  use QUOTENAME. Each person gets their own login so the servers show who ran what.
+- The README has the set-up steps for a new person.

@@ -1,6 +1,6 @@
 ## CGRem
-- **Folder:** `C:\Users\insta\OneDrive - HDS Pty Ltd\CGRem`; GitHub hdsChristian/cgrem (private), origin also pushes to GitLab.
+- **Folder:** `C:\Users\insta\OneDrive - HDS Pty Ltd\CGRem` (git).
 - **What:** Christian's own read-only SQL Server MCP server (Python, mcp 2.x, pyodbc) giving Claude Code read access to Arctech PROD, HDSDWH and both sandboxes, as login Christian.Garcia-Read. Guard (SELECT-only plus #temp/@table, linked-server reads allowlisted, PROD TOP/WHERE rule), timeouts (120 s query, 5 s lock), always-rolled-back session, CSV for big results, JSONL audit. README.md holds the detail.
 - **Not here:** the HDS Production/Sandbox MCP servers (hosted, not ours); DWH objects (ArctechxClaude); Arctech fixes and reports (Code). CGRem holds the tool only; findings (inventory, notes) go to the project that owns the subject.
-- **Now (30 Nov 2026):** live on all four servers (first PROD query ran 30 Nov: HDS-SQL-2022 is 2022 CU15-GDR, DWH CU10, both sandboxes RTM). Same day, Christian's call: no per-query approval. The PROD confirmation (elicit and the Windows box) is removed from the code, and the ask rule on mcp__cgrem__run_query is out of ~/.claude/settings.json, with hds-mcp.md updated to match.
-- **Open:** nothing.
+- **Now (9 Dec 2026):** made shareable for Jeff to run his own copy: the login moved from config.toml to a git-ignored local.toml (template local.example.toml; CGRem refuses to connect without it), sql/Create_Login_CGRemReader.sql is a template (@Login at the top, refuses the placeholder and names not ending in -Read), README has the set-up steps. Tests pass (674); the new code connects as Christian.Garcia-Read on all four servers. Not committed or pushed; the running CGRem needs a reconnect (/mcp) to load it. Live since 30 Nov, no per-query approval (Christian's call).
+- **Open:** Jeff's login (Jeff.<surname>-Read) not created on any server; Jeff not yet added to the repo.

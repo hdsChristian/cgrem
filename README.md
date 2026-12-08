@@ -1,8 +1,11 @@
 # CGRem
 
-Christian's local, read-only SQL Server MCP server for Claude Code. It connects as
-the SQL login `Christian.Garcia-Read` and checks every batch with a guard
+A local, read-only SQL Server MCP server for Claude Code, built by Christian. Each
+person runs their own copy on their own PC and connects as their own read-only SQL
+login (e.g. `Christian.Garcia-Read`). Every batch is checked by a guard
 (`cgrem/guard.py`) before anything is sent.
+
+The name is Christian's initials plus Remote: CG + Rem.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): diagrams of the components and of one query's path.
 - [docs/HOW_IT_WAS_BUILT.md](docs/HOW_IT_WAS_BUILT.md): the build, step by step, and the decisions along the way.
@@ -16,9 +19,51 @@ the SQL login `Christian.Garcia-Read` and checks every batch with a guard
 | `sandbox` | MASK-SQL-2022, Arctech sandbox | 172.31.1.152 | HDSRouting-SandBox |
 | `sandbox_dwh` | MASK-SQL-DWH, sandbox DWH | 172.31.1.247 | HDSDWH-Sandbox |
 
-They are set in `config.toml`. Passwords are not: each one is in Windows Credential
-Manager (`uv run cgrem-set-password <key>`). The login is created by
-`sql/Create_Login_ChristianGarciaRead.sql`, whose header explains the password steps.
+They are set in `config.toml`, which everyone shares. Your login is in `local.toml`
+(git-ignored, your own) and your passwords are in Windows Credential Manager
+(`uv run cgrem-set-password <key>`). Logins are created by
+`sql/Create_Login_CGRemReader.sql`, whose header explains the password steps.
+
+## Setting up for a new person
+
+You need the VPN, [uv](https://docs.astral.sh/uv/), Microsoft ODBC Driver 18 for SQL
+Server and Claude Code.
+
+1. **Your login (Christian does this).** He sets `@Login` in
+   `sql/Create_Login_CGRemReader.sql` to `Firstname.Lastname-Read` and runs it as a
+   sysadmin on the four servers, sandbox first and PROD last, then sets the password
+   in SSMS and passes it to you through the password manager. Its grants are broad on
+   purpose: it reads every table, view and definition in every database (`admin` and
+   `msdb` included) and the DMVs, but can't write or run procedures.
+2. **Get the code.** Clone the repo anywhere you like. A folder outside OneDrive is
+   simplest; if it is inside, keep the virtualenv out of it as below.
+3. **Your login in CGRem.** Copy `local.example.toml` to `local.toml` and put your
+   login in it. CGRem refuses to connect until you do.
+4. **Install and store the passwords**, in PowerShell in the CGRem folder:
+
+   ```powershell
+   $env:UV_PROJECT_ENVIRONMENT = "$env:LOCALAPPDATA\CGRem\.venv"
+   uv sync
+   uv run cgrem-set-password sandbox
+   uv run cgrem-set-password sandbox_dwh
+   uv run cgrem-set-password dwh
+   uv run cgrem-set-password prod
+   ```
+
+5. **Register it in Claude Code** (user scope, so every project can use it). Put your
+   own clone's path after `--project`:
+
+   ```powershell
+   claude mcp add --scope user --env UV_PROJECT_ENVIRONMENT="$env:LOCALAPPDATA\CGRem\.venv" cgrem '--' uv run --quiet --frozen --project "C:\path\to\cgrem" cgrem
+   ```
+
+   The `'--'` has to be quoted in PowerShell 5.1 or it gets swallowed.
+6. **Check it.** Start a new Claude Code session and ask it to ping each server
+   with CGRem. Each should report your login and `ReadOnly` true.
+
+Your results (CSV) and audit log stay on your PC, in `%LOCALAPPDATA%\CGRem`.
+Read "No per-query approval" below before you start: your Claude will run queries
+without asking you, PROD included.
 
 ## Linked servers
 

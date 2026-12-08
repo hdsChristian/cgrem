@@ -27,7 +27,7 @@ server = MCPServer(
     instructions=(
         "Read-only SQL access to Arctech PROD ('prod'), the data warehouse ('dwh') and "
         "their sandboxes. Arctech PROD is a live system: keep queries narrow with "
-        "TOP/WHERE. Queries run without asking Christian first; the guard, the read-only "
+        "TOP/WHERE. Queries run without asking the user first; the guard, the read-only "
         "login, the timeouts and the rollback are the safeguards."
     ),
 )
@@ -78,7 +78,7 @@ def list_servers() -> str:
             "server": s.key,
             "label": s.label,
             "default_database": s.default_database,
-            "configured": "CHANGE_ME" not in (s.host, s.login),
+            "configured": s.login not in ("", config.PLACEHOLDER_LOGIN) and "CHANGE_ME" not in (s.host, s.login),
         })
     return json.dumps(out, indent=2)
 

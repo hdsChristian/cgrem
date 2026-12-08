@@ -1,6 +1,12 @@
 /*
-    Create_Login_ChristianGarciaRead.sql
-    Creates [Christian.Garcia-Read], the read-only SQL login CGRem connects with.
+    Create_Login_CGRemReader.sql
+    Creates one person's read-only SQL login for CGRem, e.g. [Christian.Garcia-Read].
+    Everyone who runs CGRem gets their own, so the servers show who ran what.
+
+    BEFORE YOU RUN IT: set @Login below (search for "SET THE LOGIN HERE") to
+    Firstname.Lastname-Read. The script refuses the placeholder and any name that
+    doesn't end in -Read. Use the same name on all four servers, and put it in that
+    person's local.toml.
 
     RUN ORDER (sandbox first, PROD last). Any database: the script switches to master.
     You need to be sysadmin. Run the whole file with F5; there is no GO in it.
@@ -15,12 +21,15 @@
         1. Run this script. It creates the login with a random throwaway password
            that nobody sees, so nobody can log in with it yet.
         2. Set the real password in SSMS's own dialog: Object Explorer > Security >
-           Logins > right-click Christian.Garcia-Read > Properties > General. Type
+           Logins > right-click the login > Properties > General. Type
            it in "Password" and "Confirm password", leave the tick boxes as they
            are (policy on, expiration off), OK. That dialog saves nothing to disk.
-        3. Give CGRem the same password, in a terminal in the CGRem folder:
+        3. Give CGRem the same password, in a terminal in the CGRem folder, on the
+           PC of the person whose login it is:
                uv run cgrem-set-password <key>
            It asks for the password and puts it in Windows Credential Manager.
+      If you set the password for someone else, pass it to them through the password
+      manager, never by chat or email.
       Don't set it with ALTER LOGIN in a query window: SSMS can keep recovery
       copies of unsaved windows, and Documents is in OneDrive.
       Result set 1 shows PasswordSetByYou = No until step 2 is done. Run the script
@@ -39,7 +48,7 @@
       Not given: any server role, any database user or role, EXECUTE. It can't run
       a stored procedure and it can't write anywhere on the server it logs in to.
 
-    LINKED SERVERS: NOTHING IS CHANGED (your decision, 30 Nov 2026)
+    LINKED SERVERS: NOTHING IS CHANGED (Christian's decision, 30 Nov 2026)
       No sp_addlinkedsrvlogin, no linked-server change of any kind. The login rides
       on each linked server's default mapping, so a query through a linked server
       reaches the far end as that mapping's account, with that account's rights,
@@ -78,7 +87,7 @@ USE master;
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 
-DECLARE @Login SYSNAME = N'Christian.Garcia-Read';
+DECLARE @Login SYSNAME = N'Firstname.Lastname-Read';      -- SET THE LOGIN HERE
 DECLARE @Msg NVARCHAR(2048);
 DECLARE @Sql NVARCHAR(MAX);
 DECLARE @Throwaway NVARCHAR(128);
@@ -111,7 +120,21 @@ BEGIN
     THROW 50002, @Msg, 1;
 END;
 
--- 3. If the name is already taken, it must be a SQL login (not a Windows login or a server role).
+-- 3. A real name, of the agreed shape. Only letters, digits, dots and hyphens,
+--    so nothing odd reaches the dynamic SQL below (which uses QUOTENAME as well).
+IF @Login = N'Firstname.Lastname-Read'
+OR @Login NOT LIKE N'%_-Read'
+OR @Login LIKE N'%[^A-Za-z0-9.-]%'
+BEGIN
+    SET @Msg = CONCAT(
+          N'Stopped, nothing changed: @Login is '
+        , @Login
+        , N'. Set it at the top of the script to Firstname.Lastname-Read '
+        , N'(letters, digits, dots and hyphens only, ending in -Read).');
+    THROW 50004, @Msg, 1;
+END;
+
+-- 4. If the name is already taken, it must be a SQL login (not a Windows login or a server role).
 IF EXISTS (
     SELECT 1
     FROM sys.server_principals sp
@@ -149,9 +172,9 @@ ELSE
 BEGIN
     -- A throwaway password: 4 fixed characters so it meets the complexity policy,
     -- then 64 random hex characters. It is built here, used once and never shown.
-    -- CREATE LOGIN can't take a variable, which is the only reason for dynamic SQL.
+    -- CREATE LOGIN can't take a variable, hence the dynamic SQL.
     SET @Throwaway = N'Tw1!' + CONVERT(NVARCHAR(64), CRYPT_GEN_RANDOM(32), 2);
-    SET @Sql = N'CREATE LOGIN [Christian.Garcia-Read] WITH PASSWORD = N''' + @Throwaway + N''''
+    SET @Sql = N'CREATE LOGIN ' + QUOTENAME(@Login) + N' WITH PASSWORD = N''' + @Throwaway + N''''
              + N', DEFAULT_DATABASE = [master], CHECK_POLICY = ON, CHECK_EXPIRATION = OFF;';
     EXEC sys.sp_executesql @Sql;
     SET @Sql = NULL;
@@ -161,12 +184,15 @@ END;
 
 /* ---------------------------------------------------------------------------
    The 4 grants. Granting something already granted changes nothing.
+   GRANT can't take a variable either, hence the dynamic SQL.
 --------------------------------------------------------------------------- */
 
-GRANT CONNECT ANY DATABASE TO [Christian.Garcia-Read];
-GRANT SELECT ALL USER SECURABLES TO [Christian.Garcia-Read];
-GRANT VIEW ANY DEFINITION TO [Christian.Garcia-Read];
-GRANT VIEW SERVER STATE TO [Christian.Garcia-Read];
+SET @Sql = N'GRANT CONNECT ANY DATABASE TO ' + QUOTENAME(@Login) + N';'
+         + N' GRANT SELECT ALL USER SECURABLES TO ' + QUOTENAME(@Login) + N';'
+         + N' GRANT VIEW ANY DEFINITION TO ' + QUOTENAME(@Login) + N';'
+         + N' GRANT VIEW SERVER STATE TO ' + QUOTENAME(@Login) + N';';
+EXEC sys.sp_executesql @Sql;
+SET @Sql = NULL;
 
 /* ---------------------------------------------------------------------------
    Verify.

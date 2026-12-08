@@ -1,0 +1,5 @@
+# Your own CGRem settings. Copy this file to local.toml (git-ignored) and fill it in.
+
+# The read-only SQL login you connect as, the same on all four servers.
+# It is created by sql/Create_Login_CGRemReader.sql; README.md, "Setting up for a new person".
+login = "Firstname.Lastname-Read"
