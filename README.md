@@ -29,10 +29,11 @@ They are set in `config.toml`, which everyone shares. Your login is in `local.to
 You need the VPN, [uv](https://docs.astral.sh/uv/), Microsoft ODBC Driver 18 for SQL
 Server and Claude Code.
 
-1. **Your login (Christian does this).** He sets `@Login` in
-   `sql/Create_Login_CGRemReader.sql` to `Firstname.Lastname-Read` and runs it as a
-   sysadmin on the four servers, sandbox first and PROD last, then sets the password
-   in SSMS and passes it to you through the password manager. Its grants are broad on
+1. **Your login.** A sysadmin (you, if you are one) sets `@Login` in
+   `sql/Create_Login_CGRemReader.sql` to `Firstname.Lastname-Read` and runs it on the
+   four servers, sandbox first and PROD last, then sets the password in SSMS as the
+   script's header explains. If someone else sets it for you, they pass it to you
+   through the password manager, never by chat or email. Its grants are broad on
    purpose: it reads every table, view and definition in every database (`admin` and
    `msdb` included) and the DMVs, but can't write or run procedures.
 2. **Get the code.** Clone the repo anywhere you like. A folder outside OneDrive is
