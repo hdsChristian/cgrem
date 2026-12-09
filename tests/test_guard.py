@@ -14,10 +14,11 @@ from cgrem.guard import Policy, Verdict, check
 # read no files. (tests/test_config.py checks config.toml itself.)
 PROD_LINKS = ("PROD", "172.31.1.12")        # linked-server names that lead to live PROD
 NEVER_LINKS = ("172.31.1.87",)              # the decommissioned old PROD
-PROD = Policy("prod", ("172.31.1.100",), PROD_LINKS, NEVER_LINKS)
-DWH = Policy("dwh", ("PROD",), PROD_LINKS, NEVER_LINKS)
-SANDBOX = Policy("sandbox", ("172.31.1.12", "172.31.1.247"), PROD_LINKS, NEVER_LINKS)
-SANDBOX_DWH = Policy("sandbox_dwh", ("172.31.1.152",), PROD_LINKS, NEVER_LINKS)
+MYSQL_LINKS = ("BILLINGMYSQL",)             # the billing MySQL
+PROD = Policy("prod", ("172.31.1.100",), PROD_LINKS, NEVER_LINKS, MYSQL_LINKS)
+DWH = Policy("dwh", ("PROD", "BILLINGMYSQL"), PROD_LINKS, NEVER_LINKS, MYSQL_LINKS)
+SANDBOX = Policy("sandbox", ("172.31.1.12", "172.31.1.247"), PROD_LINKS, NEVER_LINKS, MYSQL_LINKS)
+SANDBOX_DWH = Policy("sandbox_dwh", ("172.31.1.152",), PROD_LINKS, NEVER_LINKS, MYSQL_LINKS)
 
 
 def allowed(sql: str, server="dwh") -> Verdict:
@@ -1022,8 +1023,9 @@ def test_openquery_reads_through_an_allowed_link(server, sql, touches_prod):
     (DWH, "SELECT * FROM OPENQUERY([PROD], N'SELECT * FROM OPENQUERY([172.31.1.100], ''SELECT 1'')')", "can't go on to another linked server"),
     (DWH, "SELECT * FROM OPENQUERY([PROD], N'SELECT TOP 1 * FROM [172.31.1.100].HDSDWH.dbo.t')", "can't go on to another linked server"),
     # the server must be on the allowlist
-    (DWH, "SELECT * FROM OPENQUERY(LNK, 'SELECT 1')", "LNK is not a linked server that 'dwh' may read through (allowed: PROD)"),
-    (DWH, "SELECT * FROM OPENQUERY([172.31.1.12], 'SELECT 1')", "allowed: PROD"),
+    (DWH, "SELECT * FROM OPENQUERY(LNK, 'SELECT 1')", "LNK is not a linked server that 'dwh' may read through (allowed: PROD, BILLINGMYSQL)"),
+    (DWH, "SELECT * FROM OPENQUERY([172.31.1.12], 'SELECT 1')", "allowed: PROD, BILLINGMYSQL"),
+    (SANDBOX, "SELECT * FROM OPENQUERY(BILLINGMYSQL, 'SELECT 1')", "BILLINGMYSQL is not a linked server that 'sandbox' may read"),   # DWH only
     (SANDBOX_DWH, "SELECT * FROM OPENQUERY([PROD], 'SELECT 1')", "allowed: [172.31.1.152]"),
     ("dwh", "SELECT * FROM OPENQUERY([PROD], 'SELECT 1')", "allowed: none"),
     # the guard must be able to read the query
@@ -1045,6 +1047,74 @@ def test_openquery_reads_through_an_allowed_link(server, sql, touches_prod):
 def test_openquery_that_is_refused(server, sql, expect):
     v = blocked(sql, expect, server)
     assert "internal error" not in v.reason
+
+
+# The billing MySQL, through BILLINGMYSQL on the DWH (MSDASQL + MySQL ODBC). The
+# string is MySQL, so LIMIT and MySQL functions have to get through; it is not
+# live PROD, so no scan rule. Anything MySQL reads differently from T-SQL is
+# refused (comments, backslashes, #, backticks, [names]): see _check_mysql_text.
+BILLING_READS = [
+    "SELECT ClientId, DropCharge FROM new_schema.pnc_rate_store_drops LIMIT 5",            # LIMIT, not TOP
+    "SELECT * FROM new_schema.pnc_contractors ORDER BY id DESC LIMIT 10 OFFSET 5",
+    "SELECT COUNT(*) FROM new_schema.pnc_contractors",                                       # no WHERE needed
+    "SELECT ClientId, COUNT(*) n FROM new_schema.pnc_rate_store_drops GROUP BY ClientId",
+    "SELECT CONCAT(first_name, '' '', last_name) FROM new_schema.pnc_contractors LIMIT 5",   # MySQL function, inner quotes doubled
+    "SELECT IFNULL(a, 0) FROM new_schema.t WHERE d >= NOW() - INTERVAL 7 DAY",
+    "SELECT table_name, table_rows FROM information_schema.tables WHERE table_schema = ''new_schema''",
+    "SELECT * FROM new_schema.t WHERE note LIKE ''%#1 -- /*! [x] `y`%''",                    # comment marks inside a string are text
+    "SELECT * FROM new_schema.t WHERE a = ''it''''s'' AND b = \"say \"\"hi\"\"\" LIMIT 1",    # doubled quotes, both kinds
+    "SELECT a\nFROM new_schema.t\nLIMIT 5",                                                  # lines are fine, comments aren't
+]
+
+
+@pytest.mark.parametrize("inner", BILLING_READS)
+def test_billing_mysql_reads_are_allowed_on_dwh(inner):
+    v = allowed(f"SELECT * FROM OPENQUERY(BILLINGMYSQL, '{inner}')", DWH)
+    assert v.linked_servers == ["BILLINGMYSQL"]
+    assert v.touches_prod is False
+
+
+@pytest.mark.parametrize("inner, expect", [
+    ("INSERT INTO new_schema.pnc_contractors (id) VALUES (1)", "INSERT into new_schema.pnc_contractors"),
+    ("UPDATE new_schema.pnc_contractors SET name = ''x'' WHERE id = 1", "UPDATE new_schema.pnc_contractors"),
+    ("DELETE FROM new_schema.pnc_contractors WHERE id = 1", "DELETE new_schema.pnc_contractors"),
+    ("SELECT 1; DELETE FROM new_schema.pnc_contractors", "DELETE new_schema.pnc_contractors"),      # after a SELECT
+    ("REPLACE INTO new_schema.pnc_contractors VALUES (1)", "BILLINGMYSQL"),                         # MySQL's upsert
+    ("SELECT * FROM new_schema.pnc_contractors INTO OUTFILE ''/tmp/x''", "INTO OUTFILE"),          # a file on the MySQL host
+    ("SELECT * FROM new_schema.pnc_contractors LIMIT 5 FOR UPDATE", "UPDATE"),                      # a locking read
+    ("CALL new_schema.some_proc()", "BILLINGMYSQL"),
+    ("SHOW TABLES", "can't tell what statement starts at 'SHOW'"),       # use information_schema.tables instead
+    ("SELECT `id` FROM new_schema.pnc_contractors LIMIT 5", "backtick-quoted name on line 1"),     # backticks
+    ("SELECT id FROM `new_schema`.`pnc_contractors` LIMIT 5", "backtick-quoted name"),
+    ("SELECT * FROM new_schema.t LOCK IN SHARE MODE", "LOCK IN SHARE MODE"),                        # locking reads
+    ("SELECT * FROM new_schema.t LIMIT 5 FOR SHARE", "FOR SHARE"),
+    ("SELECT LOAD_FILE(''/etc/hosts'')", "LOAD_FILE"),                                              # a file, not a table
+    # where MySQL reads the text differently from T-SQL, the guard would see a
+    # comment or a string where MySQL sees code: each of these hides a write
+    ("SELECT 1 /*! INTO OUTFILE ''/tmp/f'' */", "comment on line 1"),                    # MySQL runs /*! ... */
+    ("SELECT 1 /*+ BKA(t) */ FROM new_schema.t", "comment"),                               # optimizer hint
+    ("SELECT 1 /* /* */ INTO OUTFILE ''/tmp/f'' # */", "comment"),                         # MySQL comments don't nest
+    ("SELECT 1 --1 INTO OUTFILE ''/tmp/f''\n", "comment"),                                  # --1 is minus minus one to MySQL
+    ("SELECT 1 -- a note\nFROM new_schema.t", "comment"),                                   # even a harmless one
+    ("SELECT 1\n# a note\nFROM new_schema.t", "# on line 2"),                               # MySQL's # comment
+    ("SELECT ''x\\'' '' INTO OUTFILE ''/tmp/f'' -- ''", "backslash inside a string"),       # \' doesn't end a MySQL string
+    ("SELECT * FROM new_schema.t WHERE a LIKE ''50\\%''", "backslash inside a string"),
+    ("SELECT \"x\\\" \" FROM new_schema.t", "backslash inside a string"),                   # in a "..." string too
+    ("SELECT \\N", "backslash on line 1"),                                                  # MySQL's NULL
+    ("SELECT [x'' INTO OUTFILE ''/tmp/f'' ] FROM new_schema.t", "[bracketed] name"),        # [ ] quote nothing in MySQL
+])
+def test_billing_mysql_writes_and_backticks_are_refused(inner, expect):
+    v = blocked(f"SELECT * FROM OPENQUERY(BILLINGMYSQL, '{inner}')", expect, DWH)
+    assert v.reason.startswith("blocked: inside the OPENQUERY to BILLINGMYSQL")
+    assert "internal error" not in v.reason
+
+
+def test_the_mysql_rules_apply_only_to_mysql_links():
+    # The same comment is fine in a T-SQL string to PROD: SQL Server doesn't run /*! ... */.
+    allowed("SELECT * FROM OPENQUERY([PROD], N'SELECT TOP 1 Id /*! note */ FROM dbo.Run -- note')", DWH)
+    # And a Policy that doesn't list BILLINGMYSQL as MySQL doesn't apply them.
+    plain = Policy("dwh", ("BILLINGMYSQL",), PROD_LINKS, NEVER_LINKS)
+    allowed("SELECT * FROM OPENQUERY(BILLINGMYSQL, 'SELECT 1 -- note')", plain)
 
 
 def test_openquery_reason_says_where_the_problem_is():

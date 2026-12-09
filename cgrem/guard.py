@@ -27,7 +27,10 @@ How a batch is checked, in order (each step is a section below):
 Linked servers: a four-part name (server.database.schema.table) and
 OPENQUERY(server, N'...') are allowed only for the servers in the Policy's
 allowlist, and only to read. The string inside an OPENQUERY is checked by this
-same guard, as the SQL the far server will run.
+same guard, as the SQL the far server will run. When the far server is MySQL
+(the Policy's mysql_linked_servers), everything MySQL reads differently from
+T-SQL is refused first: comments, backslashes, # and backticks. See
+_check_mysql_text.
 
 When in doubt the guard blocks. A wrong block costs one retry; a wrong allow
 could cost a lot more.
@@ -83,6 +86,7 @@ class Policy:
     linked_servers: tuple[str, ...] = ()             # linked servers this server may read through
     prod_linked_servers: tuple[str, ...] = ()        # linked-server names that lead to live PROD
     never_linked_servers: tuple[str, ...] = ()       # refused even if someone adds them to the allowlist
+    mysql_linked_servers: tuple[str, ...] = ()       # linked servers that lead to MySQL, not SQL Server
 
     # Linked-server names are compared without regard to letter case: [PROD] = prod.
     def allowed_link(self, name: str) -> str | None:
@@ -97,6 +101,9 @@ class Policy:
 
     def is_never_link(self, name: str) -> bool:
         return name.upper() in {x.upper() for x in self.never_linked_servers}
+
+    def is_mysql_link(self, name: str) -> bool:
+        return name.upper() in {x.upper() for x in self.mysql_linked_servers}
 
 
 class Blocked(Exception):
@@ -504,6 +511,75 @@ def _string_value(literal: str) -> str:
     return body.replace("''", "'")
 
 
+# --- OPENQUERY strings that run on MySQL -------------------------------------
+# The guard reads an OPENQUERY string with its T-SQL lexer, but a MySQL link
+# runs it as MySQL. Where the two read the same text differently, the guard
+# could see a comment or a string where MySQL sees code:
+#   /*! INTO OUTFILE '/x' */   MySQL runs what's inside /*! ... */ (and /*+ is a hint)
+#   /* /* */ INTO ... # */     MySQL comments don't nest: the first */ ends it
+#   1 --1 INTO ...             MySQL's -- is a comment only when a space follows
+#   'x\' ' INTO ... -- '       MySQL reads \' as a quote inside the string
+#   # ...                      MySQL reads # as a line comment
+#   [name]                     T-SQL's quoted name; to MySQL a ' inside it opens a string
+# So for a MySQL link these are refused before the lexer runs, and what is left
+# reads the same in both: plain words, numbers, punctuation and '...' / "..."
+# strings with doubled quotes.
+
+def _check_mysql_text(sql: str) -> None:
+    """Refuse anything in `sql` that MySQL would read differently from the guard's T-SQL lexer."""
+    def line_at(k: int) -> int:
+        return sql.count("\n", 0, k) + 1
+
+    n = len(sql)
+    i = 0
+    while i < n:
+        c = sql[i]
+        if c in "'\"":
+            # A string ('...' to both; "..." is a string to MySQL and a name to the
+            # lexer, which is harmless). A doubled quote is one quote to both.
+            j = i + 1
+            while j < n:
+                if sql[j] == "\\":
+                    raise Blocked(f"backslash inside a string on line {line_at(j)}: MySQL reads it as an escape "
+                                  "and T-SQL doesn't, so the guard can't be sure where the string ends. Leave it "
+                                  "out (for a LIKE pattern, ESCAPE with another character)")
+                if sql[j] == c:
+                    if sql.startswith(c, j + 1):
+                        j += 2
+                        continue
+                    break
+                j += 1
+            i = j + 1           # past the closing quote; an unclosed one is the lexer's to report
+            continue
+        if c == "\\":
+            raise Blocked(f"backslash on line {line_at(i)}: MySQL and T-SQL read it differently, leave it out")
+        if c == "#":
+            raise Blocked(f"# on line {line_at(i)}: MySQL reads # as the start of a comment, leave it out")
+        if c == "`":
+            raise Blocked(f"backtick-quoted name on line {line_at(i)}: the guard can't read MySQL's backtick "
+                          "quoting, so leave names bare")
+        if c in "[]":
+            raise Blocked(f"[bracketed] name on line {line_at(i)}: MySQL has no [names], leave names bare")
+        if sql.startswith("--", i) or sql.startswith("/*", i):
+            raise Blocked(f"comment on line {line_at(i)}: MySQL reads comments differently from T-SQL "
+                          "(/*! ... */ runs, -- needs a space after it, /* doesn't nest), so a query to a "
+                          "MySQL link can't have comments")
+        i += 1
+
+
+def _check_mysql_tokens(tokens: list[Token]) -> None:
+    """Refuse MySQL reads that pass the one-SELECT shape but are not plain reads."""
+    for k, t in enumerate(tokens):
+        if t.kind != WORD:
+            continue
+        before = tokens[k - 1] if k > 0 else _END
+        if t.upper == "SHARE" and before.upper in ("FOR", "IN"):
+            raise Blocked(f"FOR SHARE / LOCK IN SHARE MODE on line {t.line}: a locking read holds up writes "
+                          "to the rows it reads. Leave it out; a plain SELECT doesn't lock")
+        if t.upper == "LOAD_FILE":
+            raise Blocked(f"LOAD_FILE on line {t.line} reads a file on the MySQL server, not a table")
+
+
 def _is_local_temp(name: str) -> bool:
     """#x is this session's own temp table. ##x is global: other sessions can see it."""
     return len(name) > 1 and name.startswith("#") and not name.startswith("##")
@@ -792,6 +868,7 @@ class _Checker:
         #   - it must be one SELECT, optionally after SET options (the ETL's
         #     pattern: SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SELECT ...)
         #   - if the far server is live PROD, the PROD scan rule applies inside
+        #   - if the far server is MySQL, nothing MySQL reads differently from T-SQL
         if t.upper != "OPENQUERY":
             return
         name, text = self._tok(i + 2), self._tok(i + 4)
@@ -804,10 +881,16 @@ class _Checker:
         self._touch(server)
 
         where = f"inside the OPENQUERY to {_show_name([server])} on line {t.line} (line numbers count within its string)"
+        mysql = self.policy.is_mysql_link(server)
         try:
-            inner_tokens = tokenize(_string_value(text.text))
+            value = _string_value(text.text)
+            if mysql:
+                _check_mysql_text(value)        # before the lexer: what MySQL reads differently
+            inner_tokens = tokenize(value)
             if not inner_tokens:
                 raise Blocked("the query string is empty")
+            if mysql:
+                _check_mysql_tokens(inner_tokens)
             inner = _Checker(inner_tokens, Policy(server_key=server),
                              scan_local=self.policy.is_prod_link(server), inside_openquery=True)
             inner.run()

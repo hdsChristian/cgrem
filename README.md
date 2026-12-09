@@ -75,6 +75,7 @@ to read.
 | Sent to | Link | Reaches | Arrives there as | Live PROD |
 |---|---|---|---|---|
 | `dwh` | `[PROD]` | Arctech PROD | Reports-Reader | yes |
+| `dwh` | `[BILLINGMYSQL]` | the billing MySQL (`new_schema`, 172.31.1.81) | MySQL user `dwh`, or a read-only user Christian maps instead | no |
 | `prod` | `[172.31.1.100]` | the DWH | Reports-Reader | no |
 | `sandbox` | `[172.31.1.12]` | Arctech PROD | Reports-Reader | yes |
 | `sandbox` | `[172.31.1.247]` | sandbox DWH | Christian.Garcia | no |
@@ -99,6 +100,20 @@ Things to know:
   `[172.31.1.12]` needs a TOP or WHERE just as it would on `prod`, and it is flagged
   (`touches_prod`, in the audit log), even when it was sent to the sandbox or the DWH. The names that count as live PROD are `prod_linked_servers`
   in `config.toml`.
+- **`[BILLINGMYSQL]` lets in only mapped logins.** Unlike the other links, it has
+  no catch-all mapping: a login gets through only if the DWH has a login mapping
+  for it on that link. `Christian.Garcia-Read` needs its own, which Christian adds
+  by hand on the DWH. Read it with `OPENQUERY(BILLINGMYSQL, '...')`. The string is
+  MySQL (MSDASQL + MySQL ODBC), so write `LIMIT 5`, not `TOP 5`. The guard still
+  checks the string as one SELECT, as for any OPENQUERY.
+- **A query to MySQL has no comments, backslashes or quoted names.** MySQL reads
+  some text differently from T-SQL: it runs what is inside `/*! ... */`, its `--`
+  needs a space after it, its `/*` comments don't nest, `#` starts a comment, and
+  `\'` doesn't end a string. Any of those could hide a write from the guard, so
+  for a link on the `mysql_linked_servers` list in `config.toml` the guard refuses
+  comments, `\`, `#`, backticks and `[names]` outside a string, and a backslash
+  inside one. It also refuses `FOR SHARE`, `LOCK IN SHARE MODE` (locking reads) and
+  `LOAD_FILE()`. `SHOW TABLES` isn't a SELECT; read `information_schema.tables`.
 - **172.31.1.87 is never reachable.** It is the old PROD server, decommissioned.
   HDS-SQL-2022 still has a link to it, so it is on the `never_linked_servers` list,
   which wins over everything else.

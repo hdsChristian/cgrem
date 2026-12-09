@@ -27,11 +27,12 @@ class Server:
     default_database: str
     encrypt: bool
     trust_server_certificate: bool
-    # Linked servers. The first is this server's own allowlist; the other two are
+    # Linked servers. The first is this server's own allowlist; the others are
     # the same for every server (they sit at the top of config.toml).
     linked_servers: tuple[str, ...] = ()            # may be read through from this server
     prod_linked_servers: tuple[str, ...] = ()       # names that lead to live PROD
     never_linked_servers: tuple[str, ...] = ()      # never reachable
+    mysql_linked_servers: tuple[str, ...] = ()      # names that lead to MySQL, not SQL Server
 
     @property
     def keyring_service(self) -> str:
@@ -52,6 +53,7 @@ def load_servers() -> dict[str, Server]:
     login = local_login()
     prod_links = tuple(raw.get("prod_linked_servers", []))
     never_links = tuple(raw.get("never_linked_servers", []))
+    mysql_links = tuple(raw.get("mysql_linked_servers", []))
     servers = {}
     for key, s in raw.get("servers", {}).items():
         links = tuple(s.get("linked_servers", []))
@@ -75,6 +77,7 @@ def load_servers() -> dict[str, Server]:
             linked_servers=links,
             prod_linked_servers=prod_links,
             never_linked_servers=never_links,
+            mysql_linked_servers=mysql_links,
         )
     return servers
 
@@ -101,6 +104,7 @@ def guard_policy(server: Server) -> Policy:
         linked_servers=server.linked_servers,
         prod_linked_servers=server.prod_linked_servers,
         never_linked_servers=server.never_linked_servers,
+        mysql_linked_servers=server.mysql_linked_servers,
     )
 
 

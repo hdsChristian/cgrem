@@ -15,13 +15,20 @@
 #
 # Through a linked server a query doesn't arrive as your read-only login. It
 # arrives as the account the link is mapped to (Reports-Reader, Archive-Reader,
-# and Christian.Garcia for [172.31.1.247] on the sandbox), whoever you are.
+# Christian.Garcia for [172.31.1.247] on the sandbox, and MySQL user dwh for
+# BILLINGMYSQL on the DWH, which lets in only logins mapped to it one by one).
 # README.md has the table.
 
 # Linked-server names that lead to live Arctech PROD, on whichever server they
 # are defined. A query that reads through one gets the PROD scan rule (TOP or
 # WHERE), even when it is sent to the sandbox or the DWH.
 prod_linked_servers = ["PROD", "172.31.1.12"]
+
+# Linked-server names that lead to MySQL, not SQL Server. The guard refuses
+# anything in an OPENQUERY string to one of these that MySQL reads differently
+# from T-SQL (comments, backslashes, #, backticks, [names]), so it sees exactly
+# what MySQL will run.
+mysql_linked_servers = ["BILLINGMYSQL"]
 
 # Never reachable, even if one is added to a linked_servers list by mistake.
 # 172.31.1.87 is the old PROD server, decommissioned.
@@ -43,7 +50,11 @@ port = 1433
 default_database = "HDSDWH"
 encrypt = true
 trust_server_certificate = true
-linked_servers = ["PROD"]                         # live PROD, default catalog HDSRouting-V2
+linked_servers = ["PROD", "BILLINGMYSQL"]
+# PROD:         live PROD, default catalog HDSRouting-V2.
+# BILLINGMYSQL: the billing MySQL (MSDASQL + MySQL ODBC). The string inside
+#               OPENQUERY is MySQL syntax (LIMIT, not TOP), with no comments and
+#               no backtick-quoted names: leave names bare (mysql_linked_servers).
 
 [servers.sandbox]
 label = "Arctech sandbox (MASK-SQL-2022)"

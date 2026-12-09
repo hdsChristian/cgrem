@@ -41,13 +41,14 @@ def test_linked_server_allowlists():
     servers = config.load_servers()
     assert {key: s.linked_servers for key, s in servers.items()} == {
         "prod": ("172.31.1.100",),
-        "dwh": ("PROD",),
+        "dwh": ("PROD", "BILLINGMYSQL"),   # live PROD, the billing MySQL
         "sandbox": ("172.31.1.12", "172.31.1.247"),
         "sandbox_dwh": ("172.31.1.152",),
     }
     for s in servers.values():
         assert s.prod_linked_servers == ("PROD", "172.31.1.12")
         assert s.never_linked_servers == ("172.31.1.87",)
+        assert s.mysql_linked_servers == ("BILLINGMYSQL",)
 
 
 def test_the_decommissioned_server_is_on_no_allowlist():
@@ -67,6 +68,11 @@ def test_guard_policy_carries_the_lists_to_the_guard():
 
     v = check("SELECT TOP 1 * FROM [172.31.1.12].[HDSRouting-V2].dbo.Run", sandbox)
     assert v.allowed and v.touches_prod
+
+    v = check("SELECT * FROM OPENQUERY(BILLINGMYSQL, 'SELECT id FROM new_schema.pnc_contractors LIMIT 5')", dwh)
+    assert v.allowed and v.linked_servers == ["BILLINGMYSQL"] and not v.touches_prod
+    v = check("SELECT * FROM OPENQUERY(BILLINGMYSQL, 'SELECT 1 /*! INTO OUTFILE ''/tmp/f'' */')", dwh)
+    assert not v.allowed and "comment" in v.reason      # the MySQL rules reach the guard
 
     for server in servers.values():         # .87 is refused from every server
         v = check("SELECT TOP 1 * FROM [172.31.1.87].HDSRouting.dbo.Run", config.guard_policy(server))
